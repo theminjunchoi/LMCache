@@ -36,6 +36,8 @@ GRPC_SERVER_OPTIONS = (
     # gRPC binds with SO_REUSEPORT by default, so a second server on the same
     # port would start and split the clients instead of failing like ZMQ does.
     ("grpc.so_reuseport", 0),
+    # Otherwise grpc-core closes keepalive clients with too_many_pings.
+    ("grpc.http2.min_ping_interval_without_data_ms", 10_000),
 )
 
 

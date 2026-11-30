@@ -16,6 +16,8 @@ from lmcache.v1.transport.errors import (
 CONNECT_TIMEOUT_MS = 5000
 INITIAL_RECONNECT_BACKOFF_MS = 100
 MAX_RECONNECT_BACKOFF_MS = 1000
+KEEPALIVE_TIME_MS = 30_000
+KEEPALIVE_TIMEOUT_MS = 10_000
 
 # Same bounds as the ZMQ client (#4671); gRPC defaults are 20 s and 120 s.
 # "min_reconnect_backoff_ms" is gRPC's per-attempt connect timeout.
@@ -28,6 +30,9 @@ GRPC_CHANNEL_OPTIONS = (
     # Connect directly, as ZMQ does. grpcio otherwise follows the proxy variables
     # that engines often have set for downloads, even to reach localhost.
     ("grpc.enable_http_proxy", 0),
+    # Detect a server host that vanished without a TCP reset.
+    ("grpc.keepalive_time_ms", KEEPALIVE_TIME_MS),
+    ("grpc.keepalive_timeout_ms", KEEPALIVE_TIMEOUT_MS),
 )
 _SERVER_GONE = frozenset({grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.CANCELLED})
 

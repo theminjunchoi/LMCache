@@ -70,6 +70,7 @@ from lmcache.v1.multiprocess.transport.grpc_impl.server_builder import (
     build_grpc_request_server,
 )
 from lmcache.v1.multiprocess.transport.grpc_impl.server_handlers import (
+    GRPC_SERVER_OPTIONS,
     validate_method_handler,
 )
 from lmcache.v1.platform.devices.cpu.shm import CpuShmTensorWrapper
@@ -92,6 +93,8 @@ from lmcache.v1.transport.grpc.method_registry import (
 from lmcache.v1.transport.grpc.utils import (
     CONNECT_TIMEOUT_MS,
     INITIAL_RECONNECT_BACKOFF_MS,
+    KEEPALIVE_TIME_MS,
+    KEEPALIVE_TIMEOUT_MS,
     MAX_RECONNECT_BACKOFF_MS,
 )
 from lmcache.v1.transport.server_module import (
@@ -496,7 +499,8 @@ def test_generated_protobuf_type_stubs_are_available() -> None:
 def test_client_channel_bounds_connect_timeout_and_reconnect_backoff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The client channel uses the same reconnect bounds as the ZMQ client."""
+    """The client channel uses the same reconnect bounds as the ZMQ client and
+    keepalive pings."""
     captured: dict[str, Any] = {}
     insecure_channel = grpc.insecure_channel
 
@@ -516,6 +520,16 @@ def test_client_channel_bounds_connect_timeout_and_reconnect_backoff(
         INITIAL_RECONNECT_BACKOFF_MS
     )
     assert captured["grpc.max_reconnect_backoff_ms"] == MAX_RECONNECT_BACKOFF_MS
+    assert captured["grpc.keepalive_time_ms"] == KEEPALIVE_TIME_MS
+    assert captured["grpc.keepalive_timeout_ms"] == KEEPALIVE_TIMEOUT_MS
+
+
+def test_server_accepts_client_keepalive_pings() -> None:
+    options = dict(GRPC_SERVER_OPTIONS)
+
+    assert options["grpc.http2.min_ping_interval_without_data_ms"] <= (
+        KEEPALIVE_TIME_MS
+    )
 
 
 def test_client_connects_directly_when_a_proxy_is_set(
