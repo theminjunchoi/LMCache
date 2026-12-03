@@ -1,0 +1,109 @@
+name: CPU SIGILL diag
+
+on:
+  push:
+    branches: [diag/cpu-sigill]
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    env:
+      VLLM_CPU_NIGHTLY_SPEC: vllm-cpu-nightly==0.34.1.dev202612030604
+    steps:
+      - name: Runner CPU
+        run: |
+          lscpu | grep -E 'Model name|Vendor ID|^CPU\(s\)|Flags' | sed 's/^Flags:\s*/Flags: /'
+          grep -o -w -E 'avx512[a-z_0-9]*|amx_[a-z0-9]*|avx2|avx_vnni|fma' /proc/cpuinfo | sort -u | tr '\n' ' '; echo
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Checkout LMCache dev (install scripts only)
+        uses: actions/checkout@v4
+        with:
+          repository: LMCache/LMCache
+          ref: dev
+          path: lmcache-src
+          sparse-checkout: .github/scripts
+
+      - name: Install vLLM CPU nightly (same script as CI)
+        run: |
+          sudo apt-get install -y -qq gdb >/dev/null
+          bash lmcache-src/.github/scripts/install_vllm_cpu.sh
+          pip list 2>/dev/null | grep -i -E '^(torch|triton|vllm)'
+
+      - name: Triton host target
+        run: |
+          python - <<'PY'
+          from triton._C.libtriton import cpu
+          print("cpu_name:", cpu.llvm.get_cpu_name())
+          f = sorted(cpu.llvm.get_cpu_features())
+          print("avx512/amx features:", [x for x in f if x.startswith(("avx512", "amx"))])
+          PY
+
+      - name: Kernel repro (StagedWriteTensor.apply_write)
+        id: kernel
+        continue-on-error: true
+        run: |
+          sudo sysctl -q kernel.core_pattern=/tmp/core.%e.%p
+          ulimit -c unlimited
+          cat > repro.py <<'PY'
+          import random, torch
+          from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor
+          random.seed(0)
+          for dtype in (torch.int32, torch.int64, torch.float32):
+              t = StagedWriteTensor((512, 4096), dtype, torch.device("cpu"))
+              for it in range(200):
+                  for _ in range(random.randint(1, 8)):
+                      n = random.randint(1, 3000)
+                      t.stage_write(random.randrange(512), random.randrange(64), list(range(n)))
+                  t.apply_write()
+              print("ok", dtype, flush=True)
+          PY
+          python -X faulthandler repro.py
+
+      - name: vLLM serve repro (opt-125m, one request)
+        id: serve
+        continue-on-error: true
+        run: |
+          sudo sysctl -q kernel.core_pattern=/tmp/core.%e.%p
+          ulimit -c unlimited
+          vllm serve facebook/opt-125m --dtype bfloat16 --max-model-len 2048 --enforce-eager --port 18000 > serve.log 2>&1 &
+          for i in $(seq 1 180); do curl -sf localhost:18000/v1/models >/dev/null && break; sleep 2; done
+          for i in 1 2 3; do
+            curl -sf localhost:18000/v1/completions -H 'Content-Type: application/json' \
+              -d '{"model":"facebook/opt-125m","prompt":"Hello","max_tokens":8}' || { echo "request $i failed"; break; }
+            echo
+          done
+          kill %1 || true; sleep 3
+          grep -E 'Illegal instruction|Fatal Python error' serve.log && exit 1 || true
+
+      - name: Faulting instruction
+        if: always()
+        run: |
+          ls -la /tmp/core.* 2>/dev/null || { echo "no core dump"; exit 0; }
+          for c in /tmp/core.*; do
+            echo "== $c"
+            gdb -q -batch -ex 'info registers rip' -ex 'x/6i $pc' -ex 'info sharedlibrary' "$(which python)" "$c" 2>&1 | grep -v -E '^warning|^\[' | head -40
+          done
+
+      - name: Kernel asm features
+        if: always()
+        run: |
+          find ~/.triton/cache -name '*.asm' -o -name '*.llir' 2>/dev/null | head -5
+          for f in $(find ~/.triton/cache -name '*.asm' 2>/dev/null); do
+            echo "== $f zmm=$(grep -c zmm "$f") ymm=$(grep -c ymm "$f") ud2=$(grep -c ud2 "$f")"
+          done
+
+      - name: Summary
+        if: always()
+        run: |
+          model=$(lscpu | sed -n 's/^Model name:\s*//p')
+          echo "RESULT shard=${{ matrix.shard }} cpu=\"$model\" kernel=${{ steps.kernel.outcome }} serve=${{ steps.serve.outcome }}"
