@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
     env:
       VLLM_CPU_NIGHTLY_SPEC: vllm-cpu-nightly==0.34.1.dev202612030604
     steps:
@@ -35,7 +35,7 @@ jobs:
 
       - name: Install vLLM CPU nightly (same script as CI)
         run: |
-          sudo apt-get install -y -qq gdb >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq gdb >/dev/null || echo 'gdb install failed'
           bash lmcache-src/.github/scripts/install_vllm_cpu.sh
           pip list 2>/dev/null | grep -i -E '^(torch|triton|vllm)'
 
@@ -56,15 +56,20 @@ jobs:
           ulimit -c unlimited
           cat > repro.py <<'PY'
           import random, torch
-          from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor
+          from vllm.v1.worker.gpu.buffer_utils import _apply_write_kernel, _num_write_chunks
           random.seed(0)
           for dtype in (torch.int32, torch.int64, torch.float32):
-              t = StagedWriteTensor((512, 4096), dtype, torch.device("cpu"))
+              out = torch.zeros((512, 4096), dtype=dtype)
               for it in range(200):
+                  rows, starts, cu, chunks, total, mx = [], [], [], [], 0, 0
                   for _ in range(random.randint(1, 8)):
                       n = random.randint(1, 3000)
-                      t.stage_write(random.randrange(512), random.randrange(64), list(range(n)))
-                  t.apply_write()
+                      rows.append(random.randrange(512)); starts.append(random.randrange(64))
+                      chunks.append(torch.arange(n).to(dtype)); total += n; cu.append(total); mx = max(mx, n)
+                  _apply_write_kernel[(len(rows), _num_write_chunks(mx))](
+                      out, out.stride(0), torch.tensor(rows, dtype=torch.int32),
+                      torch.tensor(starts, dtype=torch.int32), torch.cat(chunks),
+                      torch.tensor(cu, dtype=torch.int32), None, BLOCK_SIZE=1024, MULTI_GROUP=False)
               print("ok", dtype, flush=True)
           PY
           python -X faulthandler repro.py
